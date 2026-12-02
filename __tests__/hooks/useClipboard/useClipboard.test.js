@@ -18,7 +18,12 @@ import { act, renderHook } from "test-utils";
  * 3. State management
  *    - Should update state on successful copy
  *    - Should clean up state after delay
- *    - Should update state with error on copy failure
+ *    - Should not set state on copy failure
+ *
+ * 5. Fallback (iframe without clipboard-write)
+ *    - Should fall back to execCommand when Clipboard API rejects
+ *    - Should fall back when Clipboard API is unavailable
+ *    - Should clear prior success when a later copy fails
  *
  * 4. Timing
  *    - Should respect custom delay for state cleanup
@@ -39,10 +44,17 @@ Object.defineProperty(global.navigator, "clipboard", {
 	writable: true,
 });
 
+// jsdom lacks execCommand; default to failure so only explicit tests hit the fallback success path
+const mockExecCommand = jest.fn();
+document.execCommand = mockExecCommand;
+
 describe("useClipboard hook", () => {
 	beforeEach(() => {
 		// Clear all mocks before each test
 		jest.clearAllMocks();
+		mockExecCommand.mockReturnValue(false);
+		jest.spyOn(console, "error").mockImplementation(() => {});
+		jest.spyOn(console, "warn").mockImplementation(() => {});
 		// Reset timers
 		jest.clearAllTimers();
 	});
@@ -201,11 +213,8 @@ describe("useClipboard hook", () => {
 				result.current.copy(textToCopy);
 			});
 
-			// Verify state contains error
-			expect(result.current.state[textToCopy]).toBeInstanceOf(Error);
-			expect(result.current.state[textToCopy].message).toBe(
-				"Clipboard write failed"
-			);
+			// Both methods failed: no success indicator
+			expect(result.current.state[textToCopy]).toBeUndefined();
 		});
 	});
 
@@ -253,7 +262,7 @@ describe("useClipboard hook", () => {
 			expect(result.current.state[textToCopy]).toBeUndefined();
 		});
 
-		test("should update state with error on copy failure", async () => {
+		test("should not set state on copy failure", async () => {
 			const { result } = renderHook(() => useClipboard());
 			const textToCopy = "test error text";
 
@@ -267,11 +276,8 @@ describe("useClipboard hook", () => {
 				result.current.copy(textToCopy);
 			});
 
-			// Verify state contains error
-			expect(result.current.state[textToCopy]).toBeInstanceOf(Error);
-			expect(result.current.state[textToCopy].message).toBe(
-				"Copy failed"
-			);
+			// Failure leaves no entry (never a truthy Error)
+			expect(result.current.state[textToCopy]).toBeUndefined();
 		});
 	});
 
@@ -355,6 +361,57 @@ describe("useClipboard hook", () => {
 			// Verify both keys are now removed
 			expect(result.current.state["key1"]).toBeUndefined();
 			expect(result.current.state["key2"]).toBeUndefined();
+		});
+	});
+
+	describe("Fallback", () => {
+		test("should fall back to execCommand when Clipboard API rejects", async () => {
+			const { result } = renderHook(() => useClipboard());
+			const mockCallback = jest.fn();
+			mockClipboard.writeText.mockRejectedValueOnce(
+				new DOMException("Blocked", "NotAllowedError")
+			);
+			mockExecCommand.mockReturnValueOnce(true);
+
+			await act(async () => {
+				result.current.copy("iframe text", "k", mockCallback);
+			});
+
+			expect(mockExecCommand).toHaveBeenCalledWith("copy");
+			expect(result.current.state["k"]).toBe(true);
+			expect(mockCallback).toHaveBeenCalledTimes(1);
+			// Temporary textarea cleaned up
+			expect(document.querySelector("textarea")).toBeNull();
+		});
+
+		test("should fall back when Clipboard API is unavailable", async () => {
+			const original = navigator.clipboard;
+			navigator.clipboard = undefined;
+			mockExecCommand.mockReturnValueOnce(true);
+			const { result } = renderHook(() => useClipboard());
+
+			await act(async () => {
+				result.current.copy("http text");
+			});
+
+			expect(mockExecCommand).toHaveBeenCalledWith("copy");
+			expect(result.current.state["http text"]).toBe(true);
+			navigator.clipboard = original;
+		});
+
+		test("should clear prior success when a later copy fails", async () => {
+			const { result } = renderHook(() => useClipboard());
+			mockClipboard.writeText.mockResolvedValueOnce(undefined);
+			await act(async () => {
+				result.current.copy("text", "k");
+			});
+			expect(result.current.state["k"]).toBe(true);
+
+			mockClipboard.writeText.mockRejectedValueOnce(new Error("Blocked"));
+			await act(async () => {
+				result.current.copy("text", "k");
+			});
+			expect(result.current.state["k"]).toBeUndefined();
 		});
 	});
 });
