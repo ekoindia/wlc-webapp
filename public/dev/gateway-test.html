@@ -44,7 +44,8 @@
 		<a id="newtab" href="#" target="_blank" hidden>open in new tab ↗</a>
 		<span class="note">Temporary harness — Mode B direct-token gateway (/gateway/products/&lt;product&gt;?access_token=…). Delete before release.</span>
 	</form>
-	<iframe id="frame" title="Verification page"></iframe>
+	<!-- Remove allow= to exercise the execCommand clipboard fallback (only meaningful when this page is served cross-origin to the app) -->
+	<iframe id="frame" title="Verification page" allow="camera; geolocation; clipboard-write"></iframe>
 
 	<script>
 		document.getElementById("form").addEventListener("submit", function (e) {
